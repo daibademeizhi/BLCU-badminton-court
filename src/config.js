@@ -250,6 +250,9 @@ const DEFAULTS = {
     maxReservationPostsPerRun: 8,
     // 同日最多持有订单数（学校规则），命中后即停
     maxOrdersPerDay: 1,
+    // ★ 锁到场地但没付成（一卡通余额不足等）时，最多再换几档试
+    //   0 = 不换档（旧行为：锁着等人工付款）
+    maxUnpaidTries: 2,
     dryRun: false,
   },
   pay: {
@@ -261,6 +264,10 @@ const DEFAULTS = {
     // semi    = 只下单锁场，推送付款提醒，你在微信里付（默认、最稳）
     // skip    = 只下单不支付也不提醒
     mode: 'semi',
+    // ★ 锁到场地但没付成时怎么办：
+    //   cancel-continue = 取消这张单（释放名额），换下一个优先级时段再冲（默认）
+    //   keep            = 保持锁着，等你手动付款（旧行为）
+    onUnpaid: 'cancel-continue',
     // 留空 = 自动按 78 → 77 选通道；填了则强制指定（仍会校验它是否真的可用）
     payway: '',
     // 校园卡账号（一卡通号），仅 78 通道需要。留空时脚本用 getPaywayList 返回的 banknum 自动填充

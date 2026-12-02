@@ -30,7 +30,7 @@ const STATUS_TEXT = {
   '1': '未使用',
   '2': '已退款',
   '8': '已使用',
-  '9': '待支付',   // 2026-11-12 实测：锁场成功但支付失败，订单停在这一档
+  '9': '已失效',   // 锁场后 2 分 24 秒内没付成 → 平台把这单作废（2026-10-14 / 11-12 实测）
   '12': '排队中',
 };
 
@@ -121,6 +121,28 @@ async function fetchList(api, opts = {}) {
 async function fetchDetail(api, bookingno, id) {
   const d = await api.call('/phone/payOrderDetails', { bookingno: String(bookingno), id: String(id) }, { retries: 1 });
   return d || null;
+}
+
+/** 按订单号取消（供 grab.js 在「锁到但没付成」时释放名额用）。返回 {ok, cancelled, failed, error} */
+async function cancelOrderNo(api, orderno, opts = {}) {
+  const remark = (opts && opts.remark) || '';
+  const log = (opts && opts.log) || null;
+  const all = await fetchList(api, { all: true });
+  const targets = all.filter((o) => o.orderno === String(orderno));
+  if (!targets.length) return { ok: false, error: `没找到订单号 ${orderno} 的订单` };
+  const refundable = targets.filter((o) => o.refundable);
+  if (!refundable.length) {
+    const st = targets.map((o) => o.statusText).join('/');
+    return { ok: false, error: `订单 ${orderno} 当前状态是「${st}」，不需要/不能取消` };
+  }
+  const cancelled = [];
+  const failed = [];
+  for (const o of refundable) {
+    const r = await cancelOne(api, o, remark, log);
+    if (r.ok) cancelled.push(r); else failed.push(r);
+    await sleep(400);
+  }
+  return { ok: cancelled.length > 0 && failed.length === 0, cancelled, failed };
 }
 
 /** 退一条（一小时）。返回 {ok, message} */
@@ -264,4 +286,7 @@ if (require.main === module) {
   });
 }
 
-module.exports = { STATUS_TEXT, statusText, isRefundable, normalizeItem, buildCancelPayload, parseArgs };
+module.exports = {
+  STATUS_TEXT, statusText, isRefundable, normalizeItem, buildCancelPayload, parseArgs,
+  fetchList, fetchDetail, cancelOne, cancelOrderNo,
+};

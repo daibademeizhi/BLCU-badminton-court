@@ -792,6 +792,12 @@ class Grabber {
       conflictGraceMin: this.cfg.target.conflictGraceMin,
     });
     this._lastMinSlots = minSlots;
+    // ★ 2026-12-02：锁到场地但没付成的那几段不再反复试（否则会在同一档上
+    //   反复锁场→失败→取消，把整个放场窗口烧光）。取消成功后由 _retryAfterUnpaid 记录。
+    const ex = this._excludedSlots;
+    if (ex && ex.size) {
+      return targets.filter((t) => !(t.slots || []).some((sl) => ex.has(String(sl))));
+    }
     return targets;
   }
 
@@ -1906,6 +1912,79 @@ class Grabber {
     }
   }
 
+  /**
+   * 锁到场地但没付成 → 取消这一单，换下一个时段再试。
+   *
+   * 2026-12-02 用户需求（原话：「抢到了场但是没有支付成功，但是没有进行下一个场地
+   * 时间段的尝试，能不能都尝试」）：一卡通余额不够时，自动支付必然失败，旧代码
+   * 抢到 19:00-21:00 就收工，把整场都浪费在「锁着但付不了」的一张单上。
+   *
+   * 策略（config.pay.onUnpaid）：
+   *   cancel-continue（默认）= 取消未支付的单，排除该时段，再冲下一档，最多
+   *                           safety.maxUnpaidTries 次（默认 2）；
+   *   keep              = 保持旧行为（锁着，等人工付款）。
+   *
+   * 安全阀：只取消「status=1 未使用」的单；取消失败就立刻停手（绝不硬删）。
+   */
+  /** 取消一张「锁到但没付成」的单（单独抽出来便于单测替换） */
+  async _cancelUnpaidOrder(orderNo) {
+    const { cancelOrderNo } = require('./refund');
+    return cancelOrderNo(this.api, orderNo, { remark: '未支付，释放后改试其它时段', log: this.log });
+  }
+
+  async _retryAfterUnpaid() {
+    const policy = String((this.cfg.pay && this.cfg.pay.onUnpaid) || 'cancel-continue');
+    const maxTries = Math.max(0, Number((this.cfg.safety && this.cfg.safety.maxUnpaidTries) || 0));
+    if (policy === 'keep' || maxTries <= 0) return;
+    const orders = this.result.orders || [];
+    const paidMap = new Map((this.result.paidAll || []).map((r) => [String(r && r.orderNo), !!(r && r.paid)]));
+    const unpaid = orders.filter((o) => o && !o.dryRun && paidMap.get(String(o.orderNo)) !== true);
+    if (!unpaid.length) return;
+
+    let tries = 0;
+    for (const o of unpaid) {
+      if (tries >= maxTries) break;
+      tries++;
+      const orderNo = o.orderNo || o.orderno;
+      this.log.warn(`\n未支付：${(o.slots || []).join('+')} @ ${o.courtName || o.court}（订单 ${orderNo || '未知'}）→ 先取消，改试下一个时段`);
+      let cancelled = false;
+      if (orderNo) {
+        try {
+          const r = await this._cancelUnpaidOrder(orderNo);
+          cancelled = !!(r && r.ok);
+          if (!cancelled) this.log.warn(`  取消失败：${(r && (r.error || (r.failed && r.failed[0] && r.failed[0].message))) || '未知原因'} → 停手，避免把订单也弄丢`);
+        } catch (e) {
+          this.log.warn(`  取消异常：${e.message} → 停手`);
+        }
+      }
+      if (!cancelled) return; // 取消失败：保留订单，别硬来
+      // 取消成功：从结果里摘掉，并排除这些时段
+      this.result.orders = this.result.orders.filter((x) => x !== o);
+      this.result.locked = this.result.orders[0] || null;
+      this.result.paidAll = (this.result.paidAll || []).filter((r) => String(r && r.orderNo) !== String(orderNo));
+      this.result.paid = this.result.paidAll[0] || null;
+      this._excludedSlots = this._excludedSlots || new Set();
+      for (const sl of (o.slots || [])) this._excludedSlots.add(String(sl));
+      if (this._guardDeadline && this.clock.now() > this._guardDeadline) {
+        this.log.warn('  已过放场兜底期限，不再换档');
+        return;
+      }
+      this.log.info('  重新冲刺：换下一个时段');
+      try {
+        const before = (this.result.orders || []).length;
+        await this.burst();
+        await this.settle();
+        if ((this.result.orders || []).length <= before) {
+          this.log.warn('  下一档也没抢到，收手');
+          return;
+        }
+      } catch (e) {
+        this.log.warn(`  换档冲刺失败：${e.message}`);
+        return;
+      }
+    }
+  }
+
   // ── 报告 ──
 
   report() {
@@ -2035,6 +2114,7 @@ class Grabber {
       await this.burst();
       await this._postWatch();
       await this.settle();
+      await this._retryAfterUnpaid();
     } catch (e) {
       this.result.error = this.result.error || e.message;
       this.log.error(`执行中断：${e.message}`);
@@ -2151,10 +2231,14 @@ async function main() {
       //   实测把线上那条 130191 SUCCESS 覆盖成了 FAILED（我当场用 rebuild-marker.js 才救回来）。
       const anyDry = !!(g.opts && g.opts.dryRun) || (orders.length > 0 && realOrders.length === 0);
       const ok = realOrders.length > 0;
+      // ★ 2026-12-02：锁到场地但没付款 ≠ 抢到。账号余额不足那几次，标记写成 SUCCESS
+      //   会骗过 08:05 的兜底（它看到 SUCCESS 就退出）和「抢到就关」的逻辑，
+      //   实际上一张票都没付成、2 分 24 秒后全被平台作废。所以这里单独记一个 UNPAID。
+      const paidOk = !!((r && r.paid && r.paid.paid) || (r && r.paidAll && r.paidAll.some((x) => x && x.paid)));
       const marker = {
         at: new Date().toISOString(),
         targetDate: (locked && locked.date) || g.targetDate || cli.opts.date || null,
-        status: ok ? 'SUCCESS' : fatal ? 'ERROR' : 'FAILED',
+        status: ok ? (paidOk ? 'SUCCESS' : 'UNPAID') : fatal ? 'ERROR' : 'FAILED',
         dryRun: anyDry,
         orderCount: orders.length,
         orderNo: (locked && locked.orderNo) || null,

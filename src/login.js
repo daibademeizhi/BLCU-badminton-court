@@ -1,16 +1,16 @@
 'use strict';
 /**
- * 本校 订场系统 —— 自动登录 / token 自动续期
+ * BLCU 订场系统 —— 自动登录 / token 自动续期
  *
  * ══════════════════════════════════════════════════════════════════════════
- *  核心发现（2026-10-10 实测，见登录协议的实测结论）
+ *  核心发现（2026-10-10 实测，见 recon/LOGIN-FINDINGS.md）
  * ══════════════════════════════════════════════════════════════════════════
  *  POST {prefix}/phone/login/idSerialLogin
  *      data = { idserial: "<学号明文>", token: "", pageType: "" }
  *   →  {"success":true,"resultData":{"token":"<JWT>","code":"<学号>",
  *                                    "name":"<姓名>","type":"1","tel":"..."}}
  *
- *  实测的鉴权语义（登录鉴权矩阵探测脚本 全量矩阵）：
+ *  实测的鉴权语义（recon/diag-login2.js 全量矩阵）：
  *    不带 token 字段 / token="" / token=<真 JWT>  → ✅ 换发成功
  *    token="BOGUS_TOKEN"                          → ❌ 「登陆异常！」
  *    idserial 前后带空格                          → ❌ 「获取人员信息失败」
@@ -48,7 +48,7 @@ const DEFAULT_RENEW_MARGIN_MS = 10 * 60 * 1000; // 10 分钟
 
 /**
  * 解析 JWT 载荷。本系统的载荷形如：
- *   { exp, sub:"datalook", Operator: "{\"idserial\":\"<你的学号>\",\"username\":\"张三\",…}" }
+ *   { exp, sub:"datalook", Operator: "{\"idserial\":\"202400000000\",\"username\":\"张三\",…}" }
  * 注意 Operator 是**被 JSON 字符串化的对象**，学号在 idserial，不是 payload.code（那是角色码 1201）。
  * @returns {object|null}
  */
@@ -98,7 +98,7 @@ function identityOf(token) {
  */
 function rawPost(opts, path, payload, token) {
   const {
-    baseUrl = 'https://example.invalid',
+    baseUrl = 'https://tygyypt.blcu.edu.cn',
     prefix = '/service/appointment/appointment',
     timeoutMs = 20000,
   } = opts || {};

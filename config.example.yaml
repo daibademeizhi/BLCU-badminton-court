@@ -186,6 +186,8 @@ safety:
   #   ★ 1 = 平台硬规则「每人每天最多可预定1次」；多要一张只会被服务端拒绝。
   #   2 小时装在同一张单里（target.maxSlots = 2）。
   maxOrdersPerDay: 1
+  # 锁到场地但没付成（如一卡通余额不足）时，最多再换几档试；0=不换档
+  maxUnpaidTries: 2
   # true = 全流程演练但绝不真正下单
   dryRun: false
 
@@ -195,6 +197,8 @@ pay:
   # auto = 自动挑一条「服务端能跑完」的通道直接扣款（78 优先，其次 77）
   # skip = 只下单，不推送
   mode: semi
+  # 锁到但没付成时：cancel-continue=取消这单并换下一档（默认）；keep=锁着等人工付
+  onUnpaid: cancel-continue
 
   # 2026-10-10 实测 BLCU 本账号 getPaywayList 只有两条：
   #   50 = bjyyPay              统一支付平台 → 只返回 payurl，必须人工在浏览器里付（服务端跑不完）

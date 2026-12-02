@@ -1092,6 +1092,91 @@ function refundTests() {
   });
 }
 
+async function unpaidRetryTests() {
+  section('8l. 锁到但没付成 → 取消并换下一档（2026-12-02 用户需求）');
+  const { Grabber } = require('./grab');
+
+  function mk(opts = {}) {
+    const log = { file: null, info() {}, warn() {}, error() {}, debug() {}, section() {} };
+    const cfg = { target: {}, net: {}, safety: { maxUnpaidTries: 2 }, pay: { mode: 'auto', onUnpaid: 'cancel-continue' }, paths: {}, schedule: {} };
+    const g = new Grabber(cfg, log, {});
+    g.result.orders = [{ orderNo: '137864', slots: ['19:00-20:00', '20:00-21:00'], court: 'c1', courtName: '场地1' }];
+    g.result.locked = g.result.orders[0];
+    g.result.paidAll = [{ orderNo: '137864', paid: false }];
+    g.burstCalls = 0;
+    g.burst = async () => { g.burstCalls++; g.result.orders.push({ orderNo: 'NEW', slots: ['17:00-18:00'], court: 'c1' }); return true; };
+    g.settle = async () => { g.result.paidAll = [{ orderNo: 'NEW', paid: true }]; };
+    return g;
+  }
+
+  await ta('★ 未支付 → 取消成功 → 摘掉这单、排除该时段、换下一档再冲', async () => {
+    const g = mk();
+    let cancelledWith = null;
+    g._cancelUnpaidOrder = async (no) => { cancelledWith = no; return { ok: true }; };
+    await g._retryAfterUnpaid();
+    assert.strictEqual(cancelledWith, '137864', '必须取消未支付的那单');
+    assert.strictEqual(g.burstCalls, 1, '取消后要再冲一次');
+    assert.ok(g.result.orders.some((o) => o.orderNo === 'NEW'), '新单要留在结果里');
+    assert.ok(!g.result.orders.some((o) => o.orderNo === '137864'), '旧单要从结果里摘掉');
+    assert.ok(g._excludedSlots.has('19:00-20:00') && g._excludedSlots.has('20:00-21:00'), '要排除已取消的时段');
+  });
+
+  await ta('取消失败 → 停手，绝不把订单弄丢', async () => {
+    const g = mk();
+    g._cancelUnpaidOrder = async () => ({ ok: false, error: '状态不对' });
+    await g._retryAfterUnpaid();
+    assert.strictEqual(g.burstCalls, 0, '取消失败就不能再冲');
+    assert.strictEqual(g.result.orders.length, 1, '订单要原样保留');
+  });
+
+  await ta('onUnpaid=keep → 保持旧行为（不取消不换档）', async () => {
+    const g = mk();
+    g.cfg.pay.onUnpaid = 'keep';
+    let called = false;
+    g._cancelUnpaidOrder = async () => { called = true; return { ok: true }; };
+    await g._retryAfterUnpaid();
+    assert.strictEqual(called, false);
+    assert.strictEqual(g.burstCalls, 0);
+  });
+
+  await ta('maxUnpaidTries=0 → 不换档', async () => {
+    const g = mk();
+    g.cfg.safety.maxUnpaidTries = 0;
+    let called = false;
+    g._cancelUnpaidOrder = async () => { called = true; return { ok: true }; };
+    await g._retryAfterUnpaid();
+    assert.strictEqual(called, false);
+  });
+
+  await ta('已付成功（paid=true）→ 什么都不做', async () => {
+    const g = mk();
+    g.result.paidAll = [{ orderNo: '137864', paid: true }];
+    let called = false;
+    g._cancelUnpaidOrder = async () => { called = true; return { ok: true }; };
+    await g._retryAfterUnpaid();
+    assert.strictEqual(called, false);
+    assert.strictEqual(g.burstCalls, 0);
+  });
+
+  ta('buildTargets 会排除已取消的时段', () => {
+    const { Grabber } = require('./grab');
+    const log = { file: null, info() {}, warn() {}, error() {}, debug() {}, section() {} };
+    const g = new Grabber({ target: { hourPriority: [], courtPriority: [] }, net: {}, safety: {}, pay: {}, paths: {}, schedule: {} }, log, {});
+    g._gridForTarget = () => ({
+      courts: [{ id: 'c1', name: '场地1', bookableTimes: [] }],
+      slots: [],
+      dateFields: { date: '2026-12-04', maxSelect: '2', minSelect: '1', bookingStartTime: '08:00', bookingEndTime: '22:00' },
+    });
+    g._dayBlocks = () => ({ blocks: [], free: [{ from: 480, to: 1320 }], fromMin: 480, toMin: 1320 });
+    g.targetDate = '2026-12-04';
+    const before = g.buildTargets();
+    g._excludedSlots = new Set(['19:00-20:00']);
+    const after = g.buildTargets();
+    assert.ok(after.length <= before.length);
+    assert.ok(after.every((t) => !(t.slots || []).includes('19:00-20:00')));
+  });
+}
+
 async function releaseRaceTests() {
   section('8e. 放场瞬间：看到窗口滚开就冲刺（2026-10-28 晚 1 秒回归）');
   const { Grabber } = require('./grab');
@@ -1526,6 +1611,7 @@ async function online() {
   await burstBudgetTests();
   await strictSettleTests();
   refundTests();
+  await unpaidRetryTests();
   await releaseRaceTests();
   await orderNoTests();
 
