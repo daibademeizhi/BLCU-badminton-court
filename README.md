@@ -164,6 +164,20 @@ powershell -ExecutionPolicy Bypass -File deploy\schedule.ps1 -Action Remove   ::
 5. **开关**：把这两行注释掉就是关，取消注释就是开。
 6. **时钟**：脚本会跟服务端对时，但路由自身时钟最好走 NTP（`ntpd -q -p ntp.aliyun.com`），偏差大到分钟级就可能算错放场时刻。
 
+## 断电了 / 不在电脑前怎么控制
+
+电脑关机、软路由靠充电宝活着时，手机连上路由 Wi-Fi 打开 `http://192.168.6.1:8099`，上面有二个按钮：开抢（默认 / 本次优先级）、关掉、现在就跑一次，顶部会显示当前状态和最近日志。
+
+人在外面连不上路由时，改仓库根目录的 `ctl.txt` 第一行（commit 到 main 后一两分钟内生效）：
+
+```
+arm default
+arm once 19:00-21:00,16:00-18:00
+disarm
+run
+noop
+```
+
 ## 常见问题
 
 - **`node -v` 没反应 / 版本低于 16**：重装 Node，或换 18/20 LTS。
