@@ -1614,6 +1614,7 @@ async function online() {
   await unpaidRetryTests();
   await releaseRaceTests();
   await orderNoTests();
+  casTests();
 
   if (process.argv.includes('--offline')) {
     console.log('\n（--offline：跳过联网检查）');
@@ -1625,3 +1626,54 @@ async function online() {
   console.log(`结果：${pass} 项通过，${fail} 项失败`);
   process.exitCode = fail ? 1 : 0;
 })();
+
+// ───────────────────────── CAS 自动登录（2026-12-19 新增）─────────────────────────
+function casTests() {
+  section('CAS 自动登录：密码加密 / 页面取值 / 滑块轨迹 / 滑块解题');
+  const cas = require('./cas');
+
+  t('CAS 密码加密：AES-128-CBC / base64 密文 16 字节对齐 / 每次随机 IV 与前缀', () => {
+    const salt = 'AbCdEfGh12345678';
+    const a = cas.encryptPassword('p@ss', salt);
+    const b = cas.encryptPassword('p@ss', salt);
+    const ba = Buffer.from(a, 'base64');
+    assert.strictEqual(ba.length % 16, 0, '密文长度应为 16 的倍数');
+    assert.ok(ba.length >= 80, '64 字符随机前缀 + 密码 至少 68 字节 → 5 块 = 80 字节');
+    assert.notStrictEqual(a, b, '两次加密应因随机 IV/前缀而不同');
+  });
+
+  t('CAS 登录页 input 取值：value 写在 id 前面也能取到', () => {
+    const html = '<input value="EX-123" type="hidden" id="execution"/><input id="pwdEncryptSalt" value="SALT456">';
+    assert.strictEqual(cas.inputValue(html, 'execution'), 'EX-123');
+    assert.strictEqual(cas.inputValue(html, 'pwdEncryptSalt'), 'SALT456');
+    assert.strictEqual(cas.inputValue(html, 'notExist'), '');
+  });
+
+  t('滑块轨迹：起点 (0,0,0)、终点 a=w、时间单调递增、每步 ≤10px', () => {
+    const tracks = cas.makeTracks(120);
+    assert.deepStrictEqual(tracks[0], { a: 0, b: 0, c: 0 });
+    assert.strictEqual(tracks[tracks.length - 1].a, 120);
+    for (let i = 1; i < tracks.length; i++) {
+      assert.ok(tracks[i].c > tracks[i - 1].c, '时间应递增');
+      assert.ok(tracks[i].a - tracks[i - 1].a <= 10, '单步不超过 10px');
+    }
+  });
+
+  t('滑块解题：合成大图（真缺口 X=200）+ 小图轮廓 → bestX 应命中 200', () => {
+    const PNG = require('pngjs').PNG;
+    const jpeg = require('jpeg-js');
+    const SW = 93, SH = 360, W = 590, H = 360, X0 = 200;
+    const small = new PNG({ width: SW, height: SH });
+    small.data.fill(0);
+    for (let y = 60; y < 130; y++) for (let x = 20; x < 70; x++) small.data[(y * SW + x) * 4 + 3] = 255;
+    const big = { width: W, height: H, data: new Uint8Array(W * H * 4) };
+    for (let i = 0; i < W * H; i++) { big.data[i * 4] = 20; big.data[i * 4 + 1] = 40; big.data[i * 4 + 2] = 90; big.data[i * 4 + 3] = 255; }
+    for (let y = 60; y < 130; y++) for (let x = 20; x < 70; x++) {
+      if (y === 60 || y === 129 || x === 20 || x === 69) { const i = (y * W + (x + X0)) * 4; big.data[i] = 255; big.data[i + 1] = 255; big.data[i + 2] = 255; }
+    }
+    const bigJpg = jpeg.encode(big, 90).data;
+    const sol = cas.solveSlider(PNG.sync.write(small).toString('base64'), Buffer.from(bigJpg).toString('base64'));
+    assert.ok(Math.abs(sol.bestX - X0) <= 1, `期望 bestX≈${X0}，实际 ${sol.bestX}`);
+    assert.ok(Math.abs(cas.cssMoveFor(sol.bestX, W) - X0 * 280 / W) <= 1, '拖动距离应与真缺口位置误差 ≤1px');
+  });
+}

@@ -1,7 +1,7 @@
-﻿{
+{
   "name": "court-grabber",
   "version": "1.0.0",
-  "description": "校园羽毛球场自动预约工具（Node.js，零第三方依赖）——候场、开闸冲刺、自动支付、结果标记",
+  "description": "校园羽毛球场自动预约工具（Node.js，仅 jpeg-js/pngjs 两个纯 JS 依赖，用于 CAS 登录解滑块）——候场、开闸冲刺、自动支付、结果标记",
   "private": false,
   "license": "MIT",
   "main": "src/grab.js",
@@ -18,5 +18,8 @@
     "probe": "node src/probe.js"
   },
   "keywords": ["nodejs", "campus", "badminton", "booking", "automation"],
-  "dependencies": {}
+  "dependencies": {
+    "jpeg-js": "^0.4.4",
+    "pngjs": "^7.0.0"
+  }
 }

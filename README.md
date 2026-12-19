@@ -60,9 +60,10 @@ auth:
   usercode: "202300000"   # ← 换成你自己的学号/工号
   allowRenew: true        # 保持 true：脚本靠它自动换发 token
   token: ""               # 留空即可，第一次运行会自动填上
+  casPassword: ""         # 可选：CAS 统一身份认证密码（token 彻底过期时自动登录兜底）
 ```
 
-- **必填只有学号**。不需要密码、不需要抓包、不需要扫码：token 换发接口只认学号。
+- **2026-12-19 平台改版后**：token 换发必须带一把仍然有效的旧 token（滚动续期）。如果 token 已过期/丢失（比如断电路由重启），在 `casPassword` 填上 CAS 统一身份认证密码，脚本会自动「密码加密 → 本地解滑块 → loginTicket → 新 token」；不填则 token 过期后只能重新抓包。密码是明文，只写在自己的 `config.yaml`（已 gitignore），不要发给别人。
 - 可选：`target.hourPriority`（想抢的时段，按优先级从上到下），`pay.mode`（默认 `semi` = 抢到后提醒你手动付；改 `auto` 才自动扣款）。
 - 其余字段先别动，默认值就是能跑的状态。
 
@@ -141,8 +142,8 @@ powershell -ExecutionPolicy Bypass -File deploy\schedule.ps1 -Action Remove   ::
 
 路由常年在线，比电脑可靠，配置和电脑上完全一样。
 
-1. **准备**：路由装 Node ≥16（`node -v` 验证）。把 `src/`、`tools/state.js`、填好学号的 `config.yaml` 拷到 `/root/blcu/`，并 `mkdir -p /root/blcu/logs /root/blcu/data`。
-2. **token 无需任何维护**：只要 `auth.allowRenew: true` + 学号，`grab.js` 会在 07:45 启动时检查 token 剩余寿命（不足 10 分钟就换发）、候场期间定时续期、遇到 401/403 自动换发一次重试。路由上不需要浏览器、不需要扫码，也不需要额外的保活脚本。
+1. **准备**：路由装 Node ≥16（`node -v` 验证）。把 `src/`、`node_modules/jpeg-js`、`node_modules/pngjs`、`tools/state.js`、填好学号（和可选 `casPassword`）的 `config.yaml` 拷到 `/root/blcu/`，并 `mkdir -p /root/blcu/logs /root/blcu/data`。
+2. **token 维护**：`auth.allowRenew: true` + 学号，`grab.js` 会在 07:45 启动时检查 token 剩余寿命（不足 10 分钟就换发）、候场期间定时续期、遇到 401/403 自动换发一次重试。2026-12-19 起旧接口要求带有效旧 token 滚动续期；配了 `casPassword` 后，旧 token 过期时脚本会自动走 CAS 登录兜底（需 jpeg-js / pngjs 两个纯 JS 依赖，路由上放 cron 每 15 分钟 `node src/login.js --renew` 即可断电自愈）。
 3. **先手动跑通**（OpenWrt 的 node 常在 `/opt/bin/node`，路径以 `which node` 为准）：
 
    ```sh
@@ -181,7 +182,7 @@ noop
 ## 常见问题
 
 - **`node -v` 没反应 / 版本低于 16**：重装 Node，或换 18/20 LTS。
-- **`avail.js` 报 token 无效 / 401**：确认 `auth.usercode` 是学号、`allowRenew: true`；再跑 `node src/login.js` 看当前状态，或 `node src/login.js --renew` 强制换发。
+- **`avail.js` 报 token 无效 / 401**：确认 `auth.usercode` 是学号、`allowRenew: true`；再跑 `node src/login.js` 看当前状态，或 `node src/login.js --renew` 强制换发；若提示学号换发失败，配置 `auth.casPassword` 后跑 `node src/login.js --cas` 走 CAS 登录。
 - **`avail.js` 说目标日期还没放场**：T+2 的场每天 08:00 才放出，在那之前查不到是正常的。
 - **08:00 之后日志里没有「已锁定」**：看 `logs/` 里当天的日志，失败原因（满场 / 被占 / 风控 / 支付失败）都写在里面。
 - **菜单里设了时段但第二天没动**：多半是计划任务没装（第 9 步），页 2 只负责「抢哪些时段」。

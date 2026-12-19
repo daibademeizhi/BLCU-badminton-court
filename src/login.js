@@ -21,6 +21,12 @@
  *    不需要微信内置浏览器、不需要 openid、不需要密码、不需要验证码。
  *    token 寿命约 38~80 分钟，因此抢场前自动换一次即可，无需人工干预。
  *
+ *  ⚠️ 2026-12-19 平台改版（现状，覆盖上面的旧结论）：
+ *    1) 请求体改为动态信封 { item, cryptoAesKey }（见 src/envelope.js）；
+ *    2) idSerialLogin 必须带上一个**仍有效**的旧 token（body.token），传空串会返回
+ *       「登录凭证无效或已过期」。续期只能从有效 token 滚动，过期后只能从微信重新抓包。
+ *       → mintToken/ensureToken 现在会把当前 token 作为 currentToken 传进 body.token。
+ *
  * ══════════════════════════════════════════════════════════════════════════
  *  ⚠️ 安全与合规（必读）
  * ══════════════════════════════════════════════════════════════════════════
@@ -33,7 +39,7 @@
  */
 
 const https = require('https');
-const { wrap } = require('./crypto');
+const { wrapEnvelope } = require('./envelope');
 
 /** 登录接口（不需要 token） */
 const PATH_ID_SERIAL_LOGIN = '/phone/login/idSerialLogin';
@@ -96,7 +102,7 @@ function identityOf(token) {
  * 发一次加密 POST（不依赖 ApiClient，因为登录接口必须在「还没有有效 token」时也能用）。
  * @returns {Promise<{status:number, json:object|null, body:string}>}
  */
-function rawPost(opts, path, payload, token) {
+async function rawPost(opts, path, payload, token) {
   const {
     baseUrl = 'https://tygyypt.blcu.edu.cn',
     prefix = '/service/appointment/appointment',
@@ -104,7 +110,7 @@ function rawPost(opts, path, payload, token) {
   } = opts || {};
 
   const u = new URL(baseUrl);
-  const raw = JSON.stringify(wrap(payload));
+  const raw = JSON.stringify(await wrapEnvelope(payload, { baseUrl, prefix, timeoutMs }));
   const headers = {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(raw),
@@ -151,7 +157,11 @@ async function mintToken(usercode, opts) {
   // 服务端对空格敏感，这里主动挡一次（实测 " 2024… " 会返回「获取人员信息失败」）
   if (id !== String(usercode)) throw new Error('学号首尾有空格，请修正 config.yaml 里的 auth.usercode');
 
-  const res = await rawPost(opts, PATH_ID_SERIAL_LOGIN, { idserial: id, token: '', pageType: '' }, null);
+  // 2026-12-19 起平台要求「续期」必须带上一个**仍然有效**的旧 token（body.token），
+  // token 为空 → 「登录凭证无效或已过期」。所以续期只能从有效 token 滚动更新，
+  // 过期后无法再凭学号重建，只能从微信重新抓一个（见 recon/TOKEN.md）。
+  const currentToken = (opts && (opts.currentToken || opts.token)) || '';
+  const res = await rawPost(opts, PATH_ID_SERIAL_LOGIN, { idserial: id, token: currentToken, pageType: '' }, null);
   if (!res.json) {
     throw new Error(`换发 token 失败：HTTP ${res.status} 且响应体非 JSON（${String(res.body).slice(0, 80)}）`);
   }
@@ -263,9 +273,35 @@ async function ensureToken(cfg, opts = {}) {
   }
 
   // ③ 换发
+  //   2026-12-19 平台改版后，老接口（只填学号）不再接受「无 token 换发」；
+  //   只有手上还有一把有效旧 token 时才能滚动续期。旧 token 过期/丢了，就走 CAS 账号密码登录兜底。
   if (!usercode) throw new Error('auth.usercode 为空 —— 自动换发 token 需要学号，请在 config.yaml 里填写');
-  const minted = await mintToken(usercode, netOpts);
-  say('info', `已换发新 token：${minted.name || usercode}（寿命 ${minted.secondsLeft != null ? Math.floor(minted.secondsLeft / 60) + ' 分钟' : '未知'}）`);
+  const casPassword = (cfg.auth && (cfg.auth.casPassword || cfg.auth.password)) || '';
+  let minted = null;
+  let mintErr = null;
+  if (!opts.casOnly) {
+    try {
+      minted = await mintToken(usercode, Object.assign({}, netOpts, { currentToken: (cfg.auth && cfg.auth.token) || '' }));
+      say('info', `已换发新 token：${minted.name || usercode}（寿命 ${minted.secondsLeft != null ? Math.floor(minted.secondsLeft / 60) + ' 分钟' : '未知'}）`);
+    } catch (e) {
+      mintErr = e;
+      say('warn', `学号换发失败（${e.message}）`);
+    }
+  }
+  if (!minted && casPassword && opts.cas !== false) {
+    say('info', mintErr ? '改用 CAS 统一身份认证（账号+密码+滑块）登录换 token…' : '按 --cas 要求走 CAS 统一身份认证登录…');
+    const cas = require('./cas');
+    const r = await cas.casLogin(usercode, casPassword, Object.assign({ log: (l, m) => say(l === 'warn' ? 'warn' : 'info', m) }, netOpts, { timeoutMs: netOpts.timeoutMs }));
+    minted = { token: r.token, usercode: r.usercode, name: r.name, secondsLeft: r.secondsLeft };
+    say('info', `CAS 登录成功：${r.name || usercode}（寿命 ${r.secondsLeft != null ? Math.floor(r.secondsLeft / 60) + ' 分钟' : '未知'}，滑块尝试 ${r.attempts} 次）`);
+  }
+  if (!minted) {
+    if (mintErr) {
+      mintErr.message += '；且 config.yaml 未配置 auth.casPassword，无法走 CAS 登录兜底';
+      throw mintErr;
+    }
+    throw new Error('无法获取 token：学号换发不可用，且 config.yaml 未配置 auth.casPassword');
+  }
 
   // 换发的必须是自己 —— 防呆闸门
   if (minted.usercode && usercode && String(minted.usercode) !== String(usercode)) {
@@ -311,6 +347,7 @@ async function main() {
   node src/login.js --renew           强制换发一个新 token 并写入 config.yaml
   node src/login.js --ensure          按需续期（快过期才换）——grab.js 启动时自动做同样的事
   node src/login.js --check           只验证当前 token 是否被服务端接受
+  node src/login.js --cas             跳过学号换发，直接走 CAS 账号密码登录（需要 auth.casPassword）
 
 原理：POST /phone/login/idSerialLogin {idserial:<你的学号>} → 直接返回新 token。
       不需要微信、不需要密码、不需要验证码。
@@ -332,8 +369,9 @@ async function main() {
   const wantRenew = argv.includes('--renew') || argv.includes('--force');
   const wantEnsure = argv.includes('--ensure');
   const wantCheck = argv.includes('--check');
+  const wantCas = argv.includes('--cas');
 
-  if (wantRenew || wantEnsure) {
+  if (wantRenew || wantEnsure || wantCas) {
     if (cfg.auth.allowRenew !== true) {
       console.error('\n❌ config.yaml 里 auth.allowRenew 不是 true —— 拒绝自动换发。');
       console.error('   这是安全闸门：只有你明确开启后，脚本才会用学号换发 token。');
@@ -343,6 +381,14 @@ async function main() {
 
   if (wantRenew) {
     const r = await ensureToken(cfg, { force: true, log: (l, m) => console.log(`  ${m}`) });
+    console.log(`\n✅ ${r.reason}`);
+    console.log(`   新 token 到期时间：${fmtLeft(r.secondsLeft)}`);
+    console.log(`   写入文件：${r.file || '（未写入）'}`);
+    return 0;
+  }
+
+  if (wantCas) {
+    const r = await ensureToken(cfg, { force: true, casOnly: true, log: (l, m) => console.log(`  ${m}`) });
     console.log(`\n✅ ${r.reason}`);
     console.log(`   新 token 到期时间：${fmtLeft(r.secondsLeft)}`);
     console.log(`   写入文件：${r.file || '（未写入）'}`);

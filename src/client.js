@@ -21,7 +21,8 @@
  */
 
 const https = require('https');
-const { wrap, tryDecryptBody } = require('./crypto');
+const { tryDecryptBody } = require('./crypto');
+const { wrapEnvelope } = require('./envelope');
 
 const NODEID_BADMINTON = '1241984413986988032';
 
@@ -177,9 +178,9 @@ class ApiClient {
   }
 
   /** 单次 HTTP 往返 */
-  _once(path, payload, useAuth) {
+  async _once(path, payload, useAuth) {
+    const body = JSON.stringify(await wrapEnvelope(payload, { baseUrl: this.baseUrl, prefix: this.prefix, timeoutMs: this.timeout }));
     return new Promise((resolve, reject) => {
-      const body = JSON.stringify(wrap(payload));
       const headers = {
         'Content-Type': 'application/json',
         'Accept': 'application/json, text/plain, */*',

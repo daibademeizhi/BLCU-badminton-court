@@ -36,6 +36,11 @@ auth:
   # token 剩余寿命低于多少分钟时自动换发
   renewBeforeMin: 10
 
+  # ★ CAS 统一身份认证密码（2026-12-19 平台改版后新增，可选）
+  #   旧 token 过期/丢失后，脚本会用「学号 + 本密码 + 本地解滑块」自动走一遍 CAS 登录换回新 token。
+  #   留空 = 不做 CAS 兜底。这是明文密码：只写在你自己的 config.yaml 里，不要提交到 git。
+  casPassword: ""
+
   # 当前 token。留空也行 —— 开启 allowRenew 后脚本会自己换一个填进来。
   # 手动换发：node src/login.js --renew
   token: ""
